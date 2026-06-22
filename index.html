@@ -67,6 +67,7 @@
   var CFG = LS.get('cfg', {endpoint:'', token:'', n:10});
   var DB  = LS.get('cache', {items:[], progress:{}, bookmarks:[], savedAt:''});
   var QUEUE = LS.get('queue', {progress:{}, bookmarks:{}});
+  var STATS = LS.get('stats', {total:{a:0,c:0}, ch:{}});
   var INTERVALS=[1,3,7,16,35];
   var view = document.getElementById('view');
   var subline = document.getElementById('subline');
@@ -147,6 +148,16 @@
     QUEUE.bookmarks[id]={item_id:id,active:active,created:todayStr()};
     saveDB(); saveQ(); return active;
   }
+  function recordStat(deck,it,correct){
+    STATS.total.a++; if(correct) STATS.total.c++;
+    var k=deck+'|'+itemChapter(it); var s=STATS.ch[k]||{a:0,c:0}; s.a++; if(correct) s.c++; STATS.ch[k]=s;
+    LS.set('stats',STATS);
+  }
+  var TITLES={
+    '合格革命 一問一答':{1:'会社法',2:'取引法（各種の契約）',3:'会社財産の管理・運用',4:'債権の管理・回収と倒産処理',5:'企業活動に関わる法規制',6:'会社と従業員の関係（労働法）',7:'紛争の解決方法',8:'国際法務'},
+    '精選問題集':{1:'企業取引・契約にかかわる法務',2:'企業財産の管理と法務',3:'企業間取引にかかわる法規制',4:'消費者との取引にかかわる法規制',5:'情報の管理と活用にかかわる法規',6:'デジタル社会と法律',7:'広告・表示等に関する法規制',8:'金融・証券業等に関する法規制',9:'債権の担保',10:'債権の回収',11:'債務者の倒産への対応',12:'法的紛争等の予防と対応',13:'株式会社の組織と運営',14:'企業と従業員の関係',15:'企業活動と地域社会・行政等との関係',16:'国際法務（渉外法務）'}
+  };
+  function chapterTitle(deck,key){ var n=parseInt((String(key).match(/\d+/)||[0])[0],10); var t=(TITLES[deck]||{})[n]; return t?(key+' '+t):key; }
   function pendingCount(){ return Object.keys(QUEUE.progress).length+Object.keys(QUEUE.bookmarks).length; }
 
   function sync(){
@@ -224,6 +235,7 @@
       '<button id="m-shuf" style="width:100%;min-height:48px;margin-bottom:10px">全問シャッフル（'+CFG.n+'問）</button>'+
       '<button id="m-wrong" style="width:100%;min-height:48px;margin-bottom:10px">間違えた問題（'+nWrong+'）</button>'+
       '<button id="m-bm" style="width:100%;min-height:48px">ブックマーク（'+nBm+'）</button>'+
+      '<button id="m-dash" style="width:100%;min-height:48px;margin-top:10px">ダッシュボード（正答率・弱点）</button>'+
       (pendingCount()?'<div class="toast">未同期の変更 '+pendingCount()+' 件　<a href="#" id="h-sync">今すぐ同期</a></div>':'')+
       (offline?'<div class="toast">オフライン動作中。変更は端末に保存し、次回オンライン時に同期します。</div>':'');
     view.appendChild(c);
@@ -232,10 +244,11 @@
     document.getElementById('m-shuf').onclick=function(){ startDrill(deck,'shuffle'); };
     document.getElementById('m-wrong').onclick=function(){ startDrill(deck,'wrong'); };
     document.getElementById('m-bm').onclick=function(){ startDrill(deck,'bookmark'); };
+    document.getElementById('m-dash').onclick=function(){ showDashboard(); };
     document.getElementById('m-chap').onclick=function(){
       var box=document.getElementById('chap-list');
       if(box.style.display==='none'){
-        box.innerHTML=chaptersOf(deck).map(function(ch){ return '<button class="chapbtn" data-c="'+esc(ch.key)+'" style="width:100%;min-height:44px;margin-bottom:8px;text-align:left">'+esc(ch.key)+'（'+ch.count+'問）</button>'; }).join('');
+        box.innerHTML=chaptersOf(deck).map(function(ch){ return '<button class="chapbtn" data-c="'+esc(ch.key)+'" style="width:100%;min-height:44px;margin-bottom:8px;text-align:left">'+esc(chapterTitle(deck,ch.key))+'（'+ch.count+'問）</button>'; }).join('');
         box.style.display='block';
         var bs=box.querySelectorAll('.chapbtn');
         for(var j=0;j<bs.length;j++){ bs[j].onclick=function(){ startDrill(deck,'chapter',this.getAttribute('data-c')); }; }
@@ -250,11 +263,41 @@
     runDrill(r.set, r.label, deck, function(){ startDrill(deck,mode,arg); });
   }
   function buildSet(deck,mode,arg){
-    if(mode==='chapter'){ var a=deckItems(deck).filter(function(it){return itemChapter(it)===arg;}); shuffle(a); return {set:a,label:arg+'（'+a.length+'問）',empty:arg+'の問題がありません'}; }
+    if(mode==='chapter'){ var a=deckItems(deck).filter(function(it){return itemChapter(it)===arg;}); shuffle(a); return {set:a,label:chapterTitle(deck,arg)+'（'+a.length+'問）',empty:arg+'の問題がありません'}; }
     if(mode==='shuffle'){ var b=deckItems(deck).slice(); shuffle(b); return {set:b.slice(0,CFG.n),label:'全問シャッフル',empty:'問題がありません'}; }
     if(mode==='wrong'){ var w=wrongItems(deck); shuffle(w); return {set:w,label:'間違えた問題（'+w.length+'）',empty:'間違えた問題はありません'}; }
     if(mode==='bookmark'){ var m=bmItems(deck); shuffle(m); return {set:m,label:'ブックマーク（'+m.length+'）',empty:'ブックマークがありません'}; }
     var s=pickSession(deck,CFG.n); return {set:s.set,label:'復習'+s.due+'・新規'+s.fresh,empty:'出題できる問題がありません'};
+  }
+
+  function showDashboard(){
+    var deck=currentDeck();
+    subline.textContent='ダッシュボード';
+    view.innerHTML='';
+    var bar=el('<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"></div>');
+    var hb=el('<button style="padding:9px 14px">← ホーム</button>'); hb.onclick=function(){ showHome(false); };
+    bar.appendChild(hb); bar.appendChild(el('<span class="muted">'+esc(deck)+'</span>'));
+    view.appendChild(bar);
+    var ds={a:0,c:0}; Object.keys(STATS.ch).forEach(function(k){ if(k.indexOf(deck+'|')===0){ ds.a+=STATS.ch[k].a; ds.c+=STATS.ch[k].c; } });
+    var g=el('<div class="grid3"></div>');
+    g.innerHTML='<div class="stat"><div class="n">'+(ds.a?Math.round(ds.c/ds.a*100):0)+'%</div><div class="l">正答率(累計)</div></div>'+
+      '<div class="stat"><div class="n">'+ds.a+'</div><div class="l">回答数</div></div>'+
+      '<div class="stat"><div class="n">'+wrongItems(deck).length+'</div><div class="l">要復習</div></div>';
+    view.appendChild(g);
+    var tot=deckItems(deck).length||1; var st={n0:0,review:0,learn:0,master:0};
+    deckItems(deck).forEach(function(it){ var p=DB.progress[it.item_id]; if(!p)st.n0++; else if(Number(p.streak)===0)st.review++; else if(Number(p.box)>=4)st.master++; else st.learn++; });
+    function seg(label,n,col){ var w=Math.round(n/tot*100); return '<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;font-size:13px"><span>'+label+'</span><span class="muted">'+n+'（'+w+'%）</span></div><div class="track"><i style="width:'+w+'%;background:'+col+'"></i></div></div>'; }
+    var sc=el('<div class="card" style="margin-top:12px"></div>');
+    sc.innerHTML='<div style="font-weight:600;margin-bottom:8px">定着状況</div>'+seg('定着',st.master,'var(--ok)')+seg('学習中',st.learn,'var(--warn)')+seg('要復習',st.review,'var(--ng)')+seg('未学習',st.n0,'var(--mut)');
+    view.appendChild(sc);
+    var rows=chaptersOf(deck).map(function(ch){ var s=STATS.ch[deck+'|'+ch.key]||{a:0,c:0}; return {key:ch.key,a:s.a,c:s.c,rate:s.a?s.c/s.a:null}; }).filter(function(x){return x.a>0;}).sort(function(a,b){return a.rate-b.rate;});
+    var cc=el('<div class="card" style="margin-top:12px"></div>');
+    if(rows.length){ cc.innerHTML='<div style="font-weight:600;margin-bottom:8px">章別 正答率（弱点が上）</div>'+rows.map(function(r){ var pct=Math.round(r.rate*100); var col=pct<60?'var(--ng)':(pct<80?'var(--warn)':'var(--ok)'); return '<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;font-size:14px"><span>'+esc(chapterTitle(deck,r.key))+'</span><span style="color:'+col+'">'+pct+'%（'+r.c+'/'+r.a+'）</span></div><div class="track"><i style="width:'+pct+'%;background:'+col+'"></i></div></div>'; }).join(''); }
+    else cc.innerHTML='<div style="font-weight:600;margin-bottom:8px">章別 正答率（弱点が上）</div><div class="muted">まだ回答データがありません。ドリルを解くとここに章別の正答率が出ます。</div>';
+    view.appendChild(cc);
+    var tp={}; deckItems(deck).forEach(function(it){ var p=DB.progress[it.item_id]; if(p&&Number(p.streak)===0){ var k=it.topic||'（その他）'; tp[k]=(tp[k]||0)+1; } });
+    var tlist=Object.keys(tp).map(function(k){return {k:k,n:tp[k]};}).sort(function(a,b){return b.n-a.n;}).slice(0,10);
+    if(tlist.length){ var tc=el('<div class="card" style="margin-top:12px"></div>'); tc.innerHTML='<div style="font-weight:600;margin-bottom:8px">弱点トピック（要復習が多い論点）</div>'+tlist.map(function(x){ return '<div style="display:flex;justify-content:space-between;font-size:14px;padding:3px 0;border-bottom:1px solid var(--line)"><span>'+esc(x.k)+'</span><span class="muted">'+x.n+'問</span></div>'; }).join(''); view.appendChild(tc); }
   }
 
   function runDrill(set,label,deck,restart){
@@ -312,6 +355,7 @@
       var correct=(!unknown && String(choice)===String(it.answer));
       answers[i]={choice:choice,correct:correct,unknown:unknown};
       applyResult(it,correct);
+      recordStat(deck,it,correct);
       render();
     }
     function result(){
