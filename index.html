@@ -194,47 +194,90 @@
     }
   }
 
+  function itemChapter(it){ var m=String(it.item_id).match(/(\d+)章/); return m?('第'+m[1]+'章'):'その他'; }
+  function deckItems(deck){ return DB.items.filter(function(it){ return !deck||it.deck===deck; }); }
+  function chaptersOf(deck){
+    var m={}; deckItems(deck).forEach(function(it){ var c=itemChapter(it); m[c]=(m[c]||0)+1; });
+    return Object.keys(m).map(function(k){ return {key:k,count:m[k],num:parseInt((k.match(/\d+/)||[999])[0],10)}; }).sort(function(a,b){return a.num-b.num;});
+  }
+  function wrongItems(deck){ return deckItems(deck).filter(function(it){ var p=DB.progress[it.item_id]; return p && Number(p.streak)===0; }); }
+  function bmItems(deck){ return deckItems(deck).filter(function(it){ return DB.bookmarks.indexOf(it.item_id)>=0; }); }
+
   function showHome(offline){
     var deck=currentDeck(); var decks=deckList();
     if(!deck && decks.length){ deck=decks[0].deck; setDeck(deck); }
-    subline.textContent=(DB.savedAt?('最終同期 '+DB.savedAt.slice(0,16).replace('T',' ')):'')+(offline?'（オフライン表示）':'');
+    subline.textContent=(DB.savedAt?('最終同期 '+DB.savedAt.slice(0,16).replace('T',' ')):'')+(offline?' / オフライン':'');
     view.innerHTML='';
     var c=el('<div class="card"></div>');
     var deckOpts=decks.map(function(d){ return '<option value="'+esc(d.deck)+'"'+(d.deck===deck?' selected':'')+'>'+esc(d.deck)+'（'+d.count+'）</option>'; }).join('');
-    var total=DB.items.filter(function(it){return !deck||it.deck===deck;}).length;
+    var total=deckItems(deck).length, nWrong=wrongItems(deck).length, nBm=bmItems(deck).length;
     c.innerHTML=
       (decks.length>1?'<label>デッキ</label><select id="h-deck">'+deckOpts+'</select>':'<div style="font-weight:600;margin-bottom:8px">'+esc(deck||'（デッキ未取込）')+'</div>')+
       '<div class="grid3" style="margin:14px 0">'+
         '<div class="stat"><div class="n">'+dueCount(deck)+'</div><div class="l">復習期日</div></div>'+
         '<div class="stat"><div class="n">'+total+'</div><div class="l">総問題</div></div>'+
-        '<div class="stat"><div class="n">'+DB.bookmarks.length+'</div><div class="l">ブックマーク</div></div>'+
+        '<div class="stat"><div class="n">'+nBm+'</div><div class="l">ブックマーク</div></div>'+
       '</div>'+
-      '<button class="btn-main" id="h-start" style="width:100%;min-height:54px;font-size:17px">今日の'+CFG.n+'問を始める</button>'+
+      '<button class="btn-main" id="m-srs" style="width:100%;min-height:54px;font-size:17px;margin-bottom:10px">今日の'+CFG.n+'問（SRS）</button>'+
+      '<button id="m-chap" style="width:100%;min-height:48px;margin-bottom:10px">章で学ぶ ▾</button>'+
+      '<div id="chap-list" style="display:none;margin-bottom:10px"></div>'+
+      '<button id="m-shuf" style="width:100%;min-height:48px;margin-bottom:10px">全問シャッフル（'+CFG.n+'問）</button>'+
+      '<button id="m-wrong" style="width:100%;min-height:48px;margin-bottom:10px">間違えた問題（'+nWrong+'）</button>'+
+      '<button id="m-bm" style="width:100%;min-height:48px">ブックマーク（'+nBm+'）</button>'+
       (pendingCount()?'<div class="toast">未同期の変更 '+pendingCount()+' 件　<a href="#" id="h-sync">今すぐ同期</a></div>':'')+
-      (offline?'<div class="toast">サーバーに接続できないため保存済みデータで動作中。変更は端末に保存され、次回オンライン時に同期されます。</div>':'');
+      (offline?'<div class="toast">オフライン動作中。変更は端末に保存し、次回オンライン時に同期します。</div>':'');
     view.appendChild(c);
     if(decks.length>1) document.getElementById('h-deck').onchange=function(e){ setDeck(e.target.value); showHome(offline); };
-    document.getElementById('h-start').onclick=function(){ startDrill(deck); };
+    document.getElementById('m-srs').onclick=function(){ startDrill(deck,'srs'); };
+    document.getElementById('m-shuf').onclick=function(){ startDrill(deck,'shuffle'); };
+    document.getElementById('m-wrong').onclick=function(){ startDrill(deck,'wrong'); };
+    document.getElementById('m-bm').onclick=function(){ startDrill(deck,'bookmark'); };
+    document.getElementById('m-chap').onclick=function(){
+      var box=document.getElementById('chap-list');
+      if(box.style.display==='none'){
+        box.innerHTML=chaptersOf(deck).map(function(ch){ return '<button class="chapbtn" data-c="'+esc(ch.key)+'" style="width:100%;min-height:44px;margin-bottom:8px;text-align:left">'+esc(ch.key)+'（'+ch.count+'問）</button>'; }).join('');
+        box.style.display='block';
+        var bs=box.querySelectorAll('.chapbtn');
+        for(var j=0;j<bs.length;j++){ bs[j].onclick=function(){ startDrill(deck,'chapter',this.getAttribute('data-c')); }; }
+      } else box.style.display='none';
+    };
     var hs=document.getElementById('h-sync'); if(hs) hs.onclick=function(ev){ ev.preventDefault(); sync().then(function(){ showHome(offline); }); };
   }
 
-  function startDrill(deck){
-    var s=pickSession(deck,CFG.n);
-    if(!s.set.length){ alert('出題できる問題がありません'); return; }
-    runDrill(s.set, s.due, s.fresh, deck);
+  function startDrill(deck,mode,arg){
+    var r=buildSet(deck,mode,arg);
+    if(!r.set.length){ alert(r.empty||'出題できる問題がありません'); return; }
+    runDrill(r.set, r.label, deck, function(){ startDrill(deck,mode,arg); });
+  }
+  function buildSet(deck,mode,arg){
+    if(mode==='chapter'){ var a=deckItems(deck).filter(function(it){return itemChapter(it)===arg;}); shuffle(a); return {set:a,label:arg+'（'+a.length+'問）',empty:arg+'の問題がありません'}; }
+    if(mode==='shuffle'){ var b=deckItems(deck).slice(); shuffle(b); return {set:b.slice(0,CFG.n),label:'全問シャッフル',empty:'問題がありません'}; }
+    if(mode==='wrong'){ var w=wrongItems(deck); shuffle(w); return {set:w,label:'間違えた問題（'+w.length+'）',empty:'間違えた問題はありません'}; }
+    if(mode==='bookmark'){ var m=bmItems(deck); shuffle(m); return {set:m,label:'ブックマーク（'+m.length+'）',empty:'ブックマークがありません'}; }
+    var s=pickSession(deck,CFG.n); return {set:s.set,label:'復習'+s.due+'・新規'+s.fresh,empty:'出題できる問題がありません'};
   }
 
-  function runDrill(set,due,fresh,deck){
-    var i=0, answers=[];
+  function runDrill(set,label,deck,restart){
+    var i=0, answers=new Array(set.length).fill(null);
     render();
+    function navBar(){
+      var bar=el('<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"></div>');
+      var back=el('<button style="padding:9px 14px">← 前へ</button>');
+      if(i===0){ back.disabled=true; back.style.opacity='0.4'; }
+      back.onclick=function(){ if(i>0){ i--; render(); } };
+      var mid=el('<span class="muted" style="text-align:center;flex:1">問 '+(i+1)+' / '+set.length+'　正解 '+answers.filter(function(a){return a&&a.correct;}).length+'</span>');
+      var home=el('<button style="padding:9px 14px">ホーム</button>');
+      home.onclick=function(){ showHome(false); };
+      bar.appendChild(back); bar.appendChild(mid); bar.appendChild(home);
+      return bar;
+    }
     function render(){
       var it=set[i];
-      subline.textContent='復習'+due+'・新規'+fresh;
+      subline.textContent=label;
       view.innerHTML='';
-      var top=el('<div></div>');
-      top.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><span class="muted">問 '+(i+1)+' / '+set.length+'</span><span class="muted">正解 '+answers.filter(function(a){return a.correct;}).length+'</span></div><div class="track"><i style="width:'+(i/set.length*100)+'%"></i></div>';
-      view.appendChild(top);
-      var c=el('<div class="card" style="margin-top:12px"></div>');
+      view.appendChild(navBar());
+      view.appendChild(el('<div class="track" style="margin-bottom:12px"><i style="width:'+((i+1)/set.length*100)+'%"></i></div>'));
+      var c=el('<div class="card"></div>');
       var marked=DB.bookmarks.indexOf(it.item_id)>=0;
       var head='<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;margin-bottom:10px">'+
         '<span class="pill">'+esc(it.deck)+' / '+esc(it.source||'')+' / '+esc(it.ref?('p.'+it.ref).replace('p.p.','p.'):'')+'</span>'+
@@ -242,52 +285,56 @@
       var body='<div style="font-size:16px;margin-bottom:12px">'+esc(it.prompt)+'</div>';
       if(it.type==='mcq' && it.choices){ body+='<div class="choices">'+it.choices.split('¶').map(function(x){return '<div>'+esc(x)+'</div>';}).join('')+'</div>'; }
       c.innerHTML=head+body;
-      var opts=(it.type==='ox')?['○|正しい','×|誤り','?|わからない']:(it.options||'①¶②¶③¶④¶⑤').split('¶').map(function(o){return o+'|';});
-      opts.forEach(function(o){
-        var parts=o.split('|'); var mk=parts[0], lb=parts[1]||'';
-        var b=el('<button class="opt"><span class="mk">'+esc(mk)+'</span>'+esc(lb)+'</button>');
-        b.onclick=function(){ answer(it,mk); };
-        c.appendChild(b);
-      });
+      var ans=answers[i];
+      if(!ans){
+        var opts=(it.type==='ox')?['○|正しい','×|誤り','?|わからない']:(it.options||'①¶②¶③¶④¶⑤').split('¶').map(function(o){return o+'|';});
+        opts.forEach(function(o){
+          var parts=o.split('|'); var mk=parts[0], lb=parts[1]||'';
+          var b=el('<button class="opt"><span class="mk">'+esc(mk)+'</span>'+esc(lb)+'</button>');
+          b.onclick=function(){ doAnswer(it,mk); };
+          c.appendChild(b);
+        });
+      } else {
+        var correct=ans.correct, unknown=ans.unknown;
+        var cls=correct?['var(--okbg)','var(--ok)','正解']:(unknown?['var(--warnbg)','var(--warn)','要復習（わからない）']:['var(--ngbg)','var(--ng)','不正解']);
+        var fb=el('<div class="fb" style="background:'+cls[0]+';color:'+cls[1]+'"></div>');
+        fb.innerHTML='<div style="font-weight:600;margin-bottom:4px">'+cls[2]+'（あなた: '+esc(ans.choice)+' ／ 正答: '+esc(it.answer)+'）</div>'+esc(it.explanation||'')+(it.related?'<div class="muted" style="margin-top:6px;color:'+cls[1]+'">条文: '+esc(it.related)+'</div>':'');
+        c.appendChild(fb);
+        var nx=el('<button class="btn-main" style="width:100%;min-height:52px;font-size:17px">'+(i+1<set.length?'次の問題 →':'結果を見る')+'</button>');
+        nx.onclick=function(){ if(i+1<set.length){ i++; render(); } else result(); };
+        c.appendChild(nx);
+      }
       view.appendChild(c);
       document.getElementById('d-bm').onclick=function(){ var on=toggleBookmark(it.item_id); this.className='bm'+(on?' on':''); this.textContent='★ '+(on?'済':'保存'); };
     }
-    function answer(it,choice){
+    function doAnswer(it,choice){
       var unknown=(choice==='?');
       var correct=(!unknown && String(choice)===String(it.answer));
-      answers.push({id:it.item_id,correct:correct,unknown:unknown});
+      answers[i]={choice:choice,correct:correct,unknown:unknown};
       applyResult(it,correct);
-      var c=el('<div class="card" style="margin-top:12px"></div>');
-      c.innerHTML='<div style="font-size:16px;margin-bottom:10px">'+esc(it.prompt)+'</div>';
-      var cls=correct?['var(--okbg)','var(--ok)','正解']:(unknown?['var(--warnbg)','var(--warn)','要復習（わからない）']:['var(--ngbg)','var(--ng)','不正解']);
-      var fb=el('<div class="fb" style="background:'+cls[0]+';color:'+cls[1]+'"></div>');
-      fb.innerHTML='<div style="font-weight:600;margin-bottom:4px">'+cls[2]+'（正答: '+esc(it.answer)+'）</div>'+esc(it.explanation||'')+(it.related?'<div class="muted" style="margin-top:6px;color:'+cls[1]+'">条文: '+esc(it.related)+'</div>':'');
-      c.appendChild(fb);
-      var nx=el('<button class="btn-main" style="width:100%;min-height:50px">'+(i+1<set.length?'次の問題 →':'結果を見る')+'</button>');
-      nx.onclick=function(){ i++; if(i<set.length) render(); else result(); };
-      view.innerHTML=''; view.appendChild(c);
+      render();
     }
     function result(){
       subline.textContent='結果';
-      var nc=answers.filter(function(a){return a.correct;}).length;
-      var review=answers.filter(function(a){return !a.correct;});
+      var answered=[]; for(var k=0;k<set.length;k++){ if(answers[k]) answered.push({it:set[k],a:answers[k]}); }
+      var nc=answered.filter(function(x){return x.a.correct;}).length;
+      var review=answered.filter(function(x){return !x.a.correct;});
       view.innerHTML='';
       var g=el('<div class="grid3"></div>');
-      g.innerHTML='<div class="stat"><div class="n">'+nc+'/'+set.length+'</div><div class="l">スコア</div></div>'+
-        '<div class="stat"><div class="n">'+Math.round(nc/set.length*100)+'%</div><div class="l">正答率</div></div>'+
+      g.innerHTML='<div class="stat"><div class="n">'+nc+'/'+(answered.length||set.length)+'</div><div class="l">スコア</div></div>'+
+        '<div class="stat"><div class="n">'+(answered.length?Math.round(nc/answered.length*100):0)+'%</div><div class="l">正答率</div></div>'+
         '<div class="stat"><div class="n">'+review.length+'</div><div class="l">要復習</div></div>';
       view.appendChild(g);
       var c=el('<div class="card" style="margin-top:12px"></div>');
-      var msg='<div class="toast" id="r-sync">同期中…</div>';
       var list='';
-      if(review.length){ list='<div style="font-weight:600;margin:4px 0 8px">復習リスト</div>'+review.map(function(w){ var it=set.filter(function(s){return s.item_id===w.id;})[0]; return '<div style="border-left:3px solid '+(w.unknown?'var(--warn)':'var(--ng)')+';padding:6px 0 6px 12px;margin-bottom:8px"><div class="pill">'+esc(it.source||'')+' / p.'+esc(it.ref||'')+'</div><div style="font-size:14px">'+esc(it.prompt)+'</div></div>'; }).join(''); }
+      if(review.length){ list='<div style="font-weight:600;margin:4px 0 8px">復習リスト</div>'+review.map(function(w){ var it=w.it; return '<div style="border-left:3px solid '+(w.a.unknown?'var(--warn)':'var(--ng)')+';padding:6px 0 6px 12px;margin-bottom:8px"><div class="pill">'+esc(it.source||'')+' / p.'+esc(it.ref||'')+'</div><div style="font-size:14px">'+esc(it.prompt)+'</div></div>'; }).join(''); }
       else list='<div style="color:var(--ok)">全問正解です。</div>';
-      c.innerHTML=list+msg+'<div class="row" style="margin-top:8px"><button id="r-home">ホーム</button><button class="btn-main" id="r-again">もう一度</button></div>';
+      c.innerHTML=list+'<div class="toast" id="r-sync">同期中…</div><div class="row" style="margin-top:8px"><button id="r-home">ホーム</button><button class="btn-main" id="r-again">もう一度</button></div>';
       view.appendChild(c);
       sync().then(function(r){ var m=document.getElementById('r-sync'); if(m) m.textContent=(r&&r.ok)?'同期しました':'同期は次回オンライン時に再試行します'; })
         .catch(function(){ var m=document.getElementById('r-sync'); if(m) m.textContent='オフライン：変更は端末に保存しました'; });
       document.getElementById('r-home').onclick=function(){ showHome(false); };
-      document.getElementById('r-again').onclick=function(){ startDrill(deck); };
+      document.getElementById('r-again').onclick=function(){ if(restart) restart(); else showHome(false); };
     }
   }
 
