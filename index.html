@@ -164,11 +164,21 @@
     var prog=Object.keys(QUEUE.progress).map(function(k){return QUEUE.progress[k];});
     var bms=Object.keys(QUEUE.bookmarks).map(function(k){return QUEUE.bookmarks[k];});
     if(!prog.length && !bms.length) return Promise.resolve({ok:true});
-    var data=JSON.stringify({progress:prog,bookmarks:bms});
-    return jsonp({action:'sync', data:data}).then(function(r){
-      if(r && r.ok){ QUEUE={progress:{},bookmarks:{}}; saveQ(); }
-      return r;
-    });
+    var CH=8, batches=[], i;
+    for(i=0;i<prog.length;i+=CH) batches.push({progress:prog.slice(i,i+CH),bookmarks:[]});
+    for(i=0;i<bms.length;i+=CH) batches.push({progress:[],bookmarks:bms.slice(i,i+CH)});
+    return batches.reduce(function(p,b){
+      return p.then(function(){
+        return jsonp({action:'sync', data:JSON.stringify(b)}).then(function(r){
+          if(r && r.ok){
+            b.progress.forEach(function(x){ delete QUEUE.progress[x.item_id]; });
+            b.bookmarks.forEach(function(x){ delete QUEUE.bookmarks[x.item_id]; });
+            saveQ();
+          } else { throw new Error((r&&r.error)||'sync failed'); }
+          return r;
+        });
+      });
+    }, Promise.resolve()).then(function(){ return {ok:true}; });
   }
 
   // ---------- Views ----------
@@ -310,7 +320,7 @@
       back.onclick=function(){ if(i>0){ i--; render(); } };
       var mid=el('<span class="muted" style="text-align:center;flex:1">問 '+(i+1)+' / '+set.length+'　正解 '+answers.filter(function(a){return a&&a.correct;}).length+'</span>');
       var home=el('<button style="padding:9px 14px">ホーム</button>');
-      home.onclick=function(){ showHome(false); };
+      home.onclick=function(){ sync().catch(function(){}); showHome(false); };
       bar.appendChild(back); bar.appendChild(mid); bar.appendChild(home);
       return bar;
     }
@@ -393,6 +403,7 @@
       DB.bookmarks=mergeBookmarks(r.bookmarks||[]);
       DB.savedAt=new Date().toISOString(); saveDB();
       showHome(false);
+      if(pendingCount()) sync().then(function(){ showHome(false); }).catch(function(){});
     }).catch(function(e){
       if(DB.items.length){ showHome(true); }
       else { subline.textContent='読み込み失敗'; showConfig(); var m=document.getElementById('cf-msg'); if(m) m.textContent='読み込み失敗: '+e.message; }
