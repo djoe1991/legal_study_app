@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f6e56">
+<title>学習ドリル</title>
+<style>
+  :root{
+    --bg:#f6f6f4; --card:#ffffff; --ink:#1d1c1a; --mut:#6b6a66; --line:#e3e2dd;
+    --accent:#0f6e56; --accentbg:#e1f5ee; --ok:#0f6e56; --okbg:#e1f5ee;
+    --ng:#a32d2d; --ngbg:#fcebeb; --warn:#854f0b; --warnbg:#faeeda;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#1a1a18; --card:#242421; --ink:#f1efe8; --mut:#a3a29b; --line:#3a3a36;
+      --accent:#5dcaa5; --accentbg:#0f3a30; --ok:#5dcaa5; --okbg:#0f3a30;
+      --ng:#f09595; --ngbg:#3a1717; --warn:#ef9f27; --warnbg:#3a2a0a; }
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;line-height:1.7;font-size:16px}
+  .wrap{max-width:680px;margin:0 auto;padding:14px 14px 40px;padding-top:max(14px,env(safe-area-inset-top))}
+  header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+  header h1{font-size:18px;font-weight:600;margin:0}
+  .sub{font-size:12px;color:var(--mut)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+  button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer}
+  button:active{transform:scale(.98)}
+  .btn-main{background:var(--accent);color:#fff;border:none;font-weight:600}
+  .opt{display:flex;align-items:center;gap:10px;justify-content:center;width:100%;min-height:56px;font-size:17px;margin-bottom:10px}
+  .opt .mk{font-size:22px;min-width:26px;text-align:center}
+  .pill{display:inline-block;font-size:12px;color:var(--mut);background:transparent}
+  .row{display:flex;gap:10px}
+  .row>*{flex:1}
+  input,select{font:inherit;width:100%;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink)}
+  label{font-size:13px;color:var(--mut);display:block;margin:10px 0 4px}
+  .stat{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;text-align:center}
+  .stat .n{font-size:22px;font-weight:600}
+  .stat .l{font-size:12px;color:var(--mut)}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .fb{border-radius:12px;padding:12px 14px;margin:12px 0;font-size:14px;line-height:1.7}
+  .muted{color:var(--mut);font-size:13px}
+  .bm{border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px;display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
+  .bm.on{color:var(--warn);border-color:var(--warn)}
+  .choices{margin:10px 0 14px;font-size:15px}
+  .choices div{padding:3px 0}
+  a{color:var(--accent)}
+  .toast{position:static;margin:10px 0;font-size:13px;color:var(--mut)}
+  .track{height:5px;background:var(--bg);border:1px solid var(--line);border-radius:99px;overflow:hidden;margin:6px 0 0}
+  .track>i{display:block;height:100%;background:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div><h1>学習ドリル</h1><div class="sub" id="subline">読み込み中…</div></div>
+    <button id="gear" aria-label="設定" style="padding:8px 12px">⚙</button>
+  </header>
+  <div id="view"></div>
+</div>
+<script>
+(function(){
+  "use strict";
+  var LS = {
+    get:function(k,d){ try{ var v=localStorage.getItem(k); return v?JSON.parse(v):d; }catch(e){ return d; } },
+    set:function(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
+  };
+  var CFG = LS.get('cfg', {endpoint:'', token:'', n:10});
+  var DB  = LS.get('cache', {items:[], progress:{}, bookmarks:[], savedAt:''});
+  var QUEUE = LS.get('queue', {progress:{}, bookmarks:{}});
+  var INTERVALS=[1,3,7,16,35];
+  var view = document.getElementById('view');
+  var subline = document.getElementById('subline');
+  document.getElementById('gear').onclick = showConfig;
+
+  function todayStr(){ var d=new Date(); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
+  function pad(n){ return (n<10?'0':'')+n; }
+  function addDays(n){ var d=new Date(); d.setDate(d.getDate()+n); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
+  function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function el(html){ var d=document.createElement('div'); d.innerHTML=html; return d.firstElementChild; }
+  function saveDB(){ LS.set('cache',DB); }
+  function saveQ(){ LS.set('queue',QUEUE); }
+
+  // ---- JSONP (loadもsyncもCORS回避でGET) ----
+  function jsonp(params){
+    return new Promise(function(resolve,reject){
+      if(!CFG.endpoint){ reject(new Error('no endpoint')); return; }
+      var cb='__cb'+Math.random().toString(36).slice(2);
+      var url=CFG.endpoint+(CFG.endpoint.indexOf('?')<0?'?':'&')+'token='+encodeURIComponent(CFG.token);
+      for(var k in params){ url+='&'+k+'='+encodeURIComponent(params[k]); }
+      url+='&callback='+cb;
+      var s=document.createElement('script'); var done=false;
+      window[cb]=function(data){ done=true; cleanup(); resolve(data); };
+      function cleanup(){ try{delete window[cb];}catch(e){window[cb]=undefined;} if(s.parentNode)s.parentNode.removeChild(s); }
+      s.onerror=function(){ if(!done){ cleanup(); reject(new Error('network')); } };
+      setTimeout(function(){ if(!done){ cleanup(); reject(new Error('timeout')); } },20000);
+      s.src=url; document.body.appendChild(s);
+    });
+  }
+
+  function deckList(){
+    var s={}; DB.items.forEach(function(it){ if(it.deck) s[it.deck]=(s[it.deck]||0)+1; });
+    return Object.keys(s).map(function(d){ return {deck:d,count:s[d]}; });
+  }
+  function currentDeck(){ return LS.get('deck','') || ''; }
+  function setDeck(d){ LS.set('deck',d); }
+
+  function dueCount(deck){
+    var t=todayStr(),c=0;
+    DB.items.forEach(function(it){
+      if(deck && it.deck!==deck) return;
+      var p=DB.progress[it.item_id];
+      if(p && p.next_due && p.next_due<=t) c++;
+    });
+    return c;
+  }
+
+  function pickSession(deck,n){
+    var t=todayStr(); var due=[],fresh=[];
+    DB.items.forEach(function(it){
+      if(deck && it.deck!==deck) return;
+      var p=DB.progress[it.item_id];
+      if(p && p.next_due){ if(p.next_due<=t) due.push(it); }
+      else fresh.push(it);
+    });
+    due.sort(function(a,b){ var x=DB.progress[a.item_id].next_due,y=DB.progress[b.item_id].next_due; return x<y?-1:1; });
+    shuffle(fresh);
+    var sel=due.slice(0,n);
+    if(sel.length<n) sel=sel.concat(fresh.slice(0,n-sel.length));
+    shuffle(sel);
+    return {set:sel, due:Math.min(due.length,n), fresh:Math.max(0,sel.length-Math.min(due.length,n))};
+  }
+  function shuffle(a){ for(var i=a.length-1;i>0;i--){ var j=Math.floor(Math.random()*(i+1)); var t=a[i];a[i]=a[j];a[j]=t; } }
+
+  function applyResult(it, correct){
+    var t=todayStr(); var p=DB.progress[it.item_id]||{box:1,streak:0};
+    var box,streak,interval;
+    if(correct){ streak=(p.streak||0)+1; box=Math.min((p.box||1)+1,5); interval=INTERVALS[Math.min(box-1,INTERVALS.length-1)]; }
+    else { streak=0; box=1; interval=1; }
+    var np={box:box,streak:streak,last_date:t,next_due:addDays(interval)};
+    DB.progress[it.item_id]=np;
+    QUEUE.progress[it.item_id]={item_id:it.item_id,box:box,streak:streak,last_date:t,next_due:np.next_due};
+    saveDB(); saveQ();
+  }
+  function toggleBookmark(id){
+    var i=DB.bookmarks.indexOf(id); var active;
+    if(i>=0){ DB.bookmarks.splice(i,1); active=false; } else { DB.bookmarks.push(id); active=true; }
+    QUEUE.bookmarks[id]={item_id:id,active:active,created:todayStr()};
+    saveDB(); saveQ(); return active;
+  }
+  function pendingCount(){ return Object.keys(QUEUE.progress).length+Object.keys(QUEUE.bookmarks).length; }
+
+  function sync(){
+    var prog=Object.keys(QUEUE.progress).map(function(k){return QUEUE.progress[k];});
+    var bms=Object.keys(QUEUE.bookmarks).map(function(k){return QUEUE.bookmarks[k];});
+    if(!prog.length && !bms.length) return Promise.resolve({ok:true});
+    var data=JSON.stringify({progress:prog,bookmarks:bms});
+    return jsonp({action:'sync', data:data}).then(function(r){
+      if(r && r.ok){ QUEUE={progress:{},bookmarks:{}}; saveQ(); }
+      return r;
+    });
+  }
+
+  // ---------- Views ----------
+  function showConfig(){
+    subline.textContent='設定';
+    view.innerHTML='';
+    var c=el('<div class="card"></div>');
+    c.innerHTML=
+      '<div style="font-weight:600;margin-bottom:6px">同期設定</div>'+
+      '<div class="muted">Apps Scriptで発行したウェブアプリURLと、コードに設定したトークンを入力してください。</div>'+
+      '<label>エンドポイントURL</label><input id="cf-ep" placeholder="https://script.google.com/macros/s/＿＿/exec">'+
+      '<label>トークン</label><input id="cf-tk" placeholder="（AppsScript_Code.gs の TOKEN と同じ文字列）">'+
+      '<label>1回の出題数</label><input id="cf-n" type="number" min="3" max="50">'+
+      '<div class="row" style="margin-top:14px">'+
+        '<button id="cf-test">接続テスト</button>'+
+        '<button class="btn-main" id="cf-save">保存して読み込み</button>'+
+      '</div>'+
+      '<div class="toast" id="cf-msg"></div>';
+    view.appendChild(c);
+    document.getElementById('cf-ep').value=CFG.endpoint||'';
+    document.getElementById('cf-tk').value=CFG.token||'';
+    document.getElementById('cf-n').value=CFG.n||10;
+    document.getElementById('cf-test').onclick=function(){
+      readForm(); document.getElementById('cf-msg').textContent='テスト中…';
+      jsonp({action:'ping'}).then(function(r){ document.getElementById('cf-msg').textContent=(r&&r.ok)?'接続OK':'失敗: '+(r&&r.error||'不明'); })
+        .catch(function(e){ document.getElementById('cf-msg').textContent='接続失敗: '+e.message; });
+    };
+    document.getElementById('cf-save').onclick=function(){ readForm(); boot(true); };
+    function readForm(){
+      CFG.endpoint=document.getElementById('cf-ep').value.trim();
+      CFG.token=document.getElementById('cf-tk').value.trim();
+      CFG.n=Math.max(3,Math.min(50,parseInt(document.getElementById('cf-n').value,10)||10));
+      LS.set('cfg',CFG);
+    }
+  }
+
+  function showHome(offline){
+    var deck=currentDeck(); var decks=deckList();
+    if(!deck && decks.length){ deck=decks[0].deck; setDeck(deck); }
+    subline.textContent=(DB.savedAt?('最終同期 '+DB.savedAt.slice(0,16).replace('T',' ')):'')+(offline?'（オフライン表示）':'');
+    view.innerHTML='';
+    var c=el('<div class="card"></div>');
+    var deckOpts=decks.map(function(d){ return '<option value="'+esc(d.deck)+'"'+(d.deck===deck?' selected':'')+'>'+esc(d.deck)+'（'+d.count+'）</option>'; }).join('');
+    var total=DB.items.filter(function(it){return !deck||it.deck===deck;}).length;
+    c.innerHTML=
+      (decks.length>1?'<label>デッキ</label><select id="h-deck">'+deckOpts+'</select>':'<div style="font-weight:600;margin-bottom:8px">'+esc(deck||'（デッキ未取込）')+'</div>')+
+      '<div class="grid3" style="margin:14px 0">'+
+        '<div class="stat"><div class="n">'+dueCount(deck)+'</div><div class="l">復習期日</div></div>'+
+        '<div class="stat"><div class="n">'+total+'</div><div class="l">総問題</div></div>'+
+        '<div class="stat"><div class="n">'+DB.bookmarks.length+'</div><div class="l">ブックマーク</div></div>'+
+      '</div>'+
+      '<button class="btn-main" id="h-start" style="width:100%;min-height:54px;font-size:17px">今日の'+CFG.n+'問を始める</button>'+
+      (pendingCount()?'<div class="toast">未同期の変更 '+pendingCount()+' 件　<a href="#" id="h-sync">今すぐ同期</a></div>':'')+
+      (offline?'<div class="toast">サーバーに接続できないため保存済みデータで動作中。変更は端末に保存され、次回オンライン時に同期されます。</div>':'');
+    view.appendChild(c);
+    if(decks.length>1) document.getElementById('h-deck').onchange=function(e){ setDeck(e.target.value); showHome(offline); };
+    document.getElementById('h-start').onclick=function(){ startDrill(deck); };
+    var hs=document.getElementById('h-sync'); if(hs) hs.onclick=function(ev){ ev.preventDefault(); sync().then(function(){ showHome(offline); }); };
+  }
+
+  function startDrill(deck){
+    var s=pickSession(deck,CFG.n);
+    if(!s.set.length){ alert('出題できる問題がありません'); return; }
+    runDrill(s.set, s.due, s.fresh, deck);
+  }
+
+  function runDrill(set,due,fresh,deck){
+    var i=0, answers=[];
+    render();
+    function render(){
+      var it=set[i];
+      subline.textContent='復習'+due+'・新規'+fresh;
+      view.innerHTML='';
+      var top=el('<div></div>');
+      top.innerHTML='<div style="display:flex;justify-content:space-between;align-items:center"><span class="muted">問 '+(i+1)+' / '+set.length+'</span><span class="muted">正解 '+answers.filter(function(a){return a.correct;}).length+'</span></div><div class="track"><i style="width:'+(i/set.length*100)+'%"></i></div>';
+      view.appendChild(top);
+      var c=el('<div class="card" style="margin-top:12px"></div>');
+      var marked=DB.bookmarks.indexOf(it.item_id)>=0;
+      var head='<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;margin-bottom:10px">'+
+        '<span class="pill">'+esc(it.deck)+' / '+esc(it.source||'')+' / '+esc(it.ref?('p.'+it.ref).replace('p.p.','p.'):'')+'</span>'+
+        '<button class="bm'+(marked?' on':'')+'" id="d-bm">★ '+(marked?'済':'保存')+'</button></div>';
+      var body='<div style="font-size:16px;margin-bottom:12px">'+esc(it.prompt)+'</div>';
+      if(it.type==='mcq' && it.choices){ body+='<div class="choices">'+it.choices.split('¶').map(function(x){return '<div>'+esc(x)+'</div>';}).join('')+'</div>'; }
+      c.innerHTML=head+body;
+      var opts=(it.type==='ox')?['○|正しい','×|誤り','?|わからない']:(it.options||'①¶②¶③¶④¶⑤').split('¶').map(function(o){return o+'|';});
+      opts.forEach(function(o){
+        var parts=o.split('|'); var mk=parts[0], lb=parts[1]||'';
+        var b=el('<button class="opt"><span class="mk">'+esc(mk)+'</span>'+esc(lb)+'</button>');
+        b.onclick=function(){ answer(it,mk); };
+        c.appendChild(b);
+      });
+      view.appendChild(c);
+      document.getElementById('d-bm').onclick=function(){ var on=toggleBookmark(it.item_id); this.className='bm'+(on?' on':''); this.textContent='★ '+(on?'済':'保存'); };
+    }
+    function answer(it,choice){
+      var unknown=(choice==='?');
+      var correct=(!unknown && String(choice)===String(it.answer));
+      answers.push({id:it.item_id,correct:correct,unknown:unknown});
+      applyResult(it,correct);
+      var c=el('<div class="card" style="margin-top:12px"></div>');
+      c.innerHTML='<div style="font-size:16px;margin-bottom:10px">'+esc(it.prompt)+'</div>';
+      var cls=correct?['var(--okbg)','var(--ok)','正解']:(unknown?['var(--warnbg)','var(--warn)','要復習（わからない）']:['var(--ngbg)','var(--ng)','不正解']);
+      var fb=el('<div class="fb" style="background:'+cls[0]+';color:'+cls[1]+'"></div>');
+      fb.innerHTML='<div style="font-weight:600;margin-bottom:4px">'+cls[2]+'（正答: '+esc(it.answer)+'）</div>'+esc(it.explanation||'')+(it.related?'<div class="muted" style="margin-top:6px;color:'+cls[1]+'">条文: '+esc(it.related)+'</div>':'');
+      c.appendChild(fb);
+      var nx=el('<button class="btn-main" style="width:100%;min-height:50px">'+(i+1<set.length?'次の問題 →':'結果を見る')+'</button>');
+      nx.onclick=function(){ i++; if(i<set.length) render(); else result(); };
+      view.innerHTML=''; view.appendChild(c);
+    }
+    function result(){
+      subline.textContent='結果';
+      var nc=answers.filter(function(a){return a.correct;}).length;
+      var review=answers.filter(function(a){return !a.correct;});
+      view.innerHTML='';
+      var g=el('<div class="grid3"></div>');
+      g.innerHTML='<div class="stat"><div class="n">'+nc+'/'+set.length+'</div><div class="l">スコア</div></div>'+
+        '<div class="stat"><div class="n">'+Math.round(nc/set.length*100)+'%</div><div class="l">正答率</div></div>'+
+        '<div class="stat"><div class="n">'+review.length+'</div><div class="l">要復習</div></div>';
+      view.appendChild(g);
+      var c=el('<div class="card" style="margin-top:12px"></div>');
+      var msg='<div class="toast" id="r-sync">同期中…</div>';
+      var list='';
+      if(review.length){ list='<div style="font-weight:600;margin:4px 0 8px">復習リスト</div>'+review.map(function(w){ var it=set.filter(function(s){return s.item_id===w.id;})[0]; return '<div style="border-left:3px solid '+(w.unknown?'var(--warn)':'var(--ng)')+';padding:6px 0 6px 12px;margin-bottom:8px"><div class="pill">'+esc(it.source||'')+' / p.'+esc(it.ref||'')+'</div><div style="font-size:14px">'+esc(it.prompt)+'</div></div>'; }).join(''); }
+      else list='<div style="color:var(--ok)">全問正解です。</div>';
+      c.innerHTML=list+msg+'<div class="row" style="margin-top:8px"><button id="r-home">ホーム</button><button class="btn-main" id="r-again">もう一度</button></div>';
+      view.appendChild(c);
+      sync().then(function(r){ var m=document.getElementById('r-sync'); if(m) m.textContent=(r&&r.ok)?'同期しました':'同期は次回オンライン時に再試行します'; })
+        .catch(function(){ var m=document.getElementById('r-sync'); if(m) m.textContent='オフライン：変更は端末に保存しました'; });
+      document.getElementById('r-home').onclick=function(){ showHome(false); };
+      document.getElementById('r-again').onclick=function(){ startDrill(deck); };
+    }
+  }
+
+  // ---------- Boot ----------
+  function boot(forceConfig){
+    if(forceConfig || !CFG.endpoint){ if(!CFG.endpoint){ showConfig(); return; } }
+    subline.textContent='サーバーから読み込み中…';
+    jsonp({action:'load'}).then(function(r){
+      if(!r || !r.ok){ throw new Error(r&&r.error||'load failed'); }
+      DB.items=r.items||[];
+      DB.progress=mergeProgress(r.progress||{});
+      DB.bookmarks=mergeBookmarks(r.bookmarks||[]);
+      DB.savedAt=new Date().toISOString(); saveDB();
+      showHome(false);
+    }).catch(function(e){
+      if(DB.items.length){ showHome(true); }
+      else { subline.textContent='読み込み失敗'; showConfig(); var m=document.getElementById('cf-msg'); if(m) m.textContent='読み込み失敗: '+e.message; }
+    });
+  }
+  // サーバーデータに、未同期のローカル変更を上書き反映
+  function mergeProgress(server){
+    var p=Object.assign({},server);
+    for(var k in QUEUE.progress){ var q=QUEUE.progress[k]; p[k]={box:q.box,streak:q.streak,last_date:q.last_date,next_due:q.next_due}; }
+    return p;
+  }
+  function mergeBookmarks(server){
+    var set={}; (server||[]).forEach(function(id){ set[id]=true; });
+    for(var k in QUEUE.bookmarks){ if(QUEUE.bookmarks[k].active) set[k]=true; else delete set[k]; }
+    return Object.keys(set);
+  }
+
+  boot(false);
+})();
+</script>
+</body>
+</html>
